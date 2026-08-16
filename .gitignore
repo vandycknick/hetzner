@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+.direnv/
+.secrets/
+
+# Local secrets, Robot credentials, and provisioning scratch state.
+*.secret
+*.passphrase
+*.password
+.hetzner-provision/
+hetzner-provision.*
