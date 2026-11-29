@@ -1,0 +1,126 @@
+---
+hostname: {{ target_hostname | to_json }}
+server_number: {{ robot_server_number }}
+ipv4: {{ ansible_host | to_json }}
+ipv4_cidr: {{ detected_target_ipv4 | to_json }}
+ipv6: {{ (detected_target_ipv6.split('/')[0] if detected_target_ipv6 | length > 0 else none) | to_json }}
+ipv6_cidr: {{ (detected_target_ipv6 if detected_target_ipv6 | length > 0 else none) | to_json }}
+admin_user: {{ admin_user | to_json }}
+timezone: {{ timezone | to_json }}
+ssh_port: 22
+initramfs_ssh_port: {{ initramfs_ssh_port }}
+target_disks:
+  - {{ disk0 | to_json }}
+  - {{ disk1 | to_json }}
+initramfs_host_fingerprints:
+{% for fingerprint in tinyssh_host_fingerprints.stdout_lines %}
+  - {{ fingerprint | to_json }}
+{% endfor %}
+openssh_host_fingerprints:
+{% for fingerprint in openssh_host_fingerprints.stdout_lines %}
+  - {{ fingerprint | to_json }}
+{% endfor %}
+---
+
+# {{ target_hostname }} Operations
+
+Generated after the Arch installation passed its boot, storage, account, and
+network validation in Hetzner Rescue.
+
+## Trust SSH Host Keys
+
+Run this once on the controller to replace stale entries and install the host
+keys generated during provisioning:
+
+```bash
+install -d -m 700 "$HOME/.ssh"
+touch "$HOME/.ssh/known_hosts"
+chmod 600 "$HOME/.ssh/known_hosts"
+
+ssh-keygen -R "{{ ansible_host }}" 2>/dev/null || true
+ssh-keygen -R "[{{ ansible_host }}]:{{ initramfs_ssh_port }}" 2>/dev/null || true
+
+cat >>"$HOME/.ssh/known_hosts" <<'EOF'
+{% for key in openssh_host_public_keys.stdout_lines %}
+{{ ansible_host }} {{ key.split()[0:2] | join(' ') }}
+{% endfor %}
+{% for key in tinyssh_host_public_keys.stdout_lines %}
+[{{ ansible_host }}]:{{ initramfs_ssh_port }} {{ key.split()[0:2] | join(' ') }}
+{% endfor %}
+EOF
+
+chmod 600 "$HOME/.ssh/known_hosts"
+```
+
+## SSH Into Arch
+
+Start the Proton Pass SSH agent in a dedicated terminal and leave it running:
+
+```bash
+pass-cli ssh-agent start --vault-name {{ proton_vault_name | quote }}
+```
+
+Connect from another terminal:
+
+```bash
+SSH_AUTH_SOCK="$HOME/.ssh/proton-pass-agent.sock" \
+  ssh -F /dev/null \
+  -o IdentityFile=none \
+  -o IdentitiesOnly=no \
+  -o StrictHostKeyChecking=yes \
+  {{ admin_user }}@{{ ansible_host }}
+```
+
+## Verify The System
+
+Run these checks after logging into Arch:
+
+```bash
+sudo -v
+systemctl --failed --no-pager
+cat /proc/mdstat
+sudo mdadm --detail {{ boot_md }}
+sudo btrfs filesystem show /
+sudo btrfs device stats /
+```
+
+## Boot From Rescue
+
+From the repository root, use this only to reboot a verified Hetzner Rescue
+environment into the installed system. It refuses to run against Arch:
+
+```bash
+nix develop -c ansible-playbook playbooks/reboot_rescue.yml
+```
+
+## Unlock From Initramfs
+
+1. Start the Proton Pass SSH agent in a dedicated terminal and leave it running:
+
+```bash
+pass-cli ssh-agent start --vault-name {{ proton_vault_name | quote }}
+```
+
+2. In another terminal, copy the LUKS passphrase directly to the macOS clipboard:
+
+```bash
+pass-cli item view \
+  --share-id {{ proton_share_id | quote }} \
+  --item-id {{ proton_server_item_id | quote }} \
+  --field luks | \
+  pbcopy
+```
+
+3. Connect to TinySSH in the initramfs:
+
+```bash
+SSH_AUTH_SOCK="$HOME/.ssh/proton-pass-agent.sock" \
+  ssh -F /dev/null -tt -p {{ initramfs_ssh_port }} \
+  -o IdentityFile=none \
+  -o IdentitiesOnly=no \
+  -o StrictHostKeyChecking=yes \
+  root@{{ ansible_host }}
+```
+
+4. Paste the LUKS passphrase when prompted. Arch continues booting after both
+   encrypted root devices are unlocked.

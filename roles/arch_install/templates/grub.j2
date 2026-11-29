@@ -1,0 +1,9 @@
+GRUB_DEFAULT=0
+GRUB_TIMEOUT=5
+GRUB_DISTRIBUTOR="Arch"
+GRUB_CMDLINE_LINUX_DEFAULT="consoleblank=0"
+GRUB_CMDLINE_LINUX="root=UUID={{ btrfs_uuid }} rootflags=subvol=@,degraded,x-systemd.device-timeout=0 rw"
+GRUB_PRELOAD_MODULES="part_gpt mdraid1x"
+GRUB_TERMINAL_INPUT=console
+GRUB_DISABLE_RECOVERY=true
+GRUB_DISABLE_OS_PROBER=true

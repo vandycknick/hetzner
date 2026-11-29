@@ -1,0 +1,34 @@
+---
+# Proton Pass object identifiers are not secrets. IDs are preferred over names
+# so renaming an item cannot silently redirect provisioning to another value.
+proton_pass:
+  vault_name: Development
+  share_id: "IsofpnOZ-heL9KMmxICqx5NSAMCXG6NAeSkLZ39czugOg0v8UR0QBHKYBcI4djrqbV1EFl9FWllPJbz44nAQ7Q=="
+  robot_item_id: "YVcWLsoUkdW_ZP2wh1xeHZMaV5-mh2lBsZJxJmHb9zIsebXKt6OL7wdMq49RrmhjVgN6Is_ZRnShb6oo48CGLg="
+  server_item_id: "eMN9NumN4cuHUEOu88nh6FuV2oXbP2Ur642kbsLhjjBZRK7nMOHeb6x4vNaDks7hP_Sv6GJhCH0oJ7DlbsK8bg=="
+  initramfs_item_id: "PA1yRG36cX53kSugRonWwDPMoHUUQWfFA9Og6o8m_39pgEPjYpr3YrnouffTZxFRhhYEcyE7Nbz8LaOgJhAs3A=="
+
+# These expressions are materialized once into provision_secrets by each
+# controller play. Actual values remain in memory and are never committed.
+proton_secret_lookups:
+  robot_user: >-
+    {{ lookup('proton_pass', share_id=proton_pass.share_id,
+              item_id=proton_pass.robot_item_id, field='username') }}
+  robot_password: >-
+    {{ lookup('proton_pass', share_id=proton_pass.share_id,
+              item_id=proton_pass.robot_item_id, field='password') }}
+  admin_username: >-
+    {{ lookup('proton_pass', share_id=proton_pass.share_id,
+              item_id=proton_pass.server_item_id, field='username') }}
+  admin_password: >-
+    {{ lookup('proton_pass', share_id=proton_pass.share_id,
+              item_id=proton_pass.server_item_id, field='password') }}
+  admin_public_key: >-
+    {{ lookup('proton_pass', share_id=proton_pass.share_id,
+              item_id=proton_pass.server_item_id, field='id_rsa.pub') }}
+  luks_passphrase: >-
+    {{ lookup('proton_pass', share_id=proton_pass.share_id,
+              item_id=proton_pass.server_item_id, field='luks') }}
+  unlock_public_key: >-
+    {{ lookup('proton_pass', share_id=proton_pass.share_id,
+              item_id=proton_pass.initramfs_item_id, field='Public key') }}

@@ -1,0 +1,36 @@
+---
+- name: Configure GRUB
+  ansible.builtin.template:
+    src: grub.j2
+    dest: "{{ target_mount }}/etc/default/grub"
+    mode: "0644"
+
+- name: Install Legacy BIOS GRUB on both disks
+  ansible.builtin.command:
+    argv:
+      - chroot
+      - "{{ target_mount }}"
+      - grub-install
+      - --target=i386-pc
+      - --recheck
+      - --modules=part_gpt mdraid1x ext2
+      - "{{ item }}"
+  loop:
+    - "{{ disk0 }}"
+    - "{{ disk1 }}"
+
+- name: Generate GRUB configuration
+  ansible.builtin.command:
+    argv:
+      - chroot
+      - "{{ target_mount }}"
+      - grub-mkconfig
+      - -o
+      - /boot/grub/grub.cfg
+
+- name: Hand target resolver management to systemd-resolved
+  ansible.builtin.file:
+    src: /run/systemd/resolve/stub-resolv.conf
+    dest: "{{ target_mount }}/etc/resolv.conf"
+    state: link
+    force: true

@@ -1,0 +1,36 @@
+---
+- name: Activate and verify Hetzner Rescue
+  hosts: localhost
+  gather_facts: false
+  any_errors_fatal: true
+  vars_files:
+    - ../vars/proton.yml
+  pre_tasks:
+    - name: Resolve provisioning secrets
+      ansible.builtin.set_fact:
+        provision_secrets: "{{ proton_secret_lookups }}"
+        provision_metadata:
+          proton_vault_name: "{{ proton_pass.vault_name }}"
+          proton_share_id: "{{ proton_pass.share_id }}"
+          proton_server_item_id: "{{ proton_pass.server_item_id }}"
+        cacheable: false
+      no_log: true
+  roles:
+    - provision_preflight
+    - rescue_access
+
+- name: Install Arch Linux from Rescue
+  hosts: rescue
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    luks_passphrase: "{{ hostvars['localhost'].provision_secrets.luks_passphrase }}"
+    admin_user: "{{ hostvars['localhost'].provision_secrets.admin_username }}"
+    admin_password: "{{ hostvars['localhost'].provision_secrets.admin_password }}"
+    login_public_key: "{{ hostvars['localhost'].provision_secrets.admin_public_key }}"
+    unlock_public_key: "{{ hostvars['localhost'].provision_secrets.unlock_public_key }}"
+    proton_vault_name: "{{ hostvars['localhost'].provision_metadata.proton_vault_name }}"
+    proton_share_id: "{{ hostvars['localhost'].provision_metadata.proton_share_id }}"
+    proton_server_item_id: "{{ hostvars['localhost'].provision_metadata.proton_server_item_id }}"
+  roles:
+    - arch_install

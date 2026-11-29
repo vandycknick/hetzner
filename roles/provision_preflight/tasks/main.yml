@@ -1,0 +1,6 @@
+---
+- name: Validate controller inputs
+  ansible.builtin.import_tasks: controller.yml
+
+- name: Validate Hetzner Robot inputs
+  ansible.builtin.import_tasks: robot.yml

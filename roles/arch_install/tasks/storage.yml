@@ -1,0 +1,320 @@
+---
+- name: Deactivate target disk children
+  ansible.builtin.shell: |
+    set -o errexit -o nounset -o pipefail
+    disk={{ item | quote }}
+
+    while read -r mountpoint; do
+      [ -n "$mountpoint" ] || continue
+      umount "$mountpoint"
+    done < <(lsblk -nrpo MOUNTPOINT "$disk" | awk 'NF' | tac)
+
+    while read -r device; do
+      [ -n "$device" ] || continue
+      if lsblk -nrpo NAME "$disk" | grep -Fxq "$device"; then
+        swapoff "$device"
+      fi
+    done < <(swapon --show=NAME --noheadings --raw 2>/dev/null || true)
+
+    while read -r device type; do
+      [ "$type" = crypt ] || continue
+      cryptsetup close "${device##*/}"
+    done < <(lsblk -nrpo NAME,TYPE "$disk" | tac)
+
+    while read -r device type; do
+      case "$type" in raid*) mdadm --stop "$device" ;; esac
+    done < <(lsblk -nrpo NAME,TYPE "$disk" | tac)
+
+    while read -r device type; do
+      case "$type" in
+        disk|part) ;;
+        lvm) printf 'Active LVM holder: %s\n' "$device" >&2; exit 1 ;;
+        *) printf 'Active holder %s (%s)\n' "$device" "$type" >&2; exit 1 ;;
+      esac
+    done < <(lsblk -nrpo NAME,TYPE "$disk")
+  args:
+    executable: /bin/bash
+  loop:
+    - "{{ disk0 }}"
+    - "{{ disk1 }}"
+
+- name: Check requested mdraid device is unused
+  ansible.builtin.stat:
+    path: "{{ boot_md }}"
+  register: boot_md_before
+
+- name: Refuse unrelated active mdraid device
+  ansible.builtin.assert:
+    that:
+      - not boot_md_before.stat.exists
+    fail_msg: "{{ boot_md }} is already active after target-disk arrays were stopped"
+    quiet: true
+
+- name: Wipe old signatures and partition tables
+  ansible.builtin.shell: |
+    set -o errexit -o nounset -o pipefail
+    disk={{ item | quote }}
+    while read -r device; do
+      [ "$device" = "$disk" ] && continue
+      wipefs -af "$device"
+    done < <(lsblk -nrpo NAME "$disk")
+    wipefs -af "$disk"
+    sgdisk --zap-all "$disk"
+  args:
+    executable: /bin/bash
+  loop:
+    - "{{ disk0 }}"
+    - "{{ disk1 }}"
+
+- name: Partition target disks
+  ansible.builtin.command:
+    argv:
+      - sgdisk
+      - -n
+      - "1:1MiB:+2MiB"
+      - -t
+      - "1:EF02"
+      - -c
+      - "1:BIOSBOOT"
+      - -n
+      - "2:0:+1GiB"
+      - -t
+      - "2:FD00"
+      - -c
+      - "2:BOOTRAID"
+      - -n
+      - "3:0:0"
+      - -t
+      - "3:8309"
+      - -c
+      - "3:CRYPTROOT"
+      - "{{ item }}"
+  loop:
+    - "{{ disk0 }}"
+    - "{{ disk1 }}"
+
+- name: Inform kernel of new partitions
+  ansible.builtin.command:
+    argv:
+      - partprobe
+      - "{{ item }}"
+  loop:
+    - "{{ disk0 }}"
+    - "{{ disk1 }}"
+
+- name: Settle partition device events
+  ansible.builtin.command:
+    argv:
+      - udevadm
+      - settle
+  changed_when: false
+
+- name: Record partition device paths
+  ansible.builtin.set_fact:
+    disk0_bios_partition: "{{ disk0 }}{{ 'p' if disk0 is match('.*[0-9]$') else '' }}1"
+    disk0_boot_partition: "{{ disk0 }}{{ 'p' if disk0 is match('.*[0-9]$') else '' }}2"
+    disk0_root_partition: "{{ disk0 }}{{ 'p' if disk0 is match('.*[0-9]$') else '' }}3"
+    disk1_bios_partition: "{{ disk1 }}{{ 'p' if disk1 is match('.*[0-9]$') else '' }}1"
+    disk1_boot_partition: "{{ disk1 }}{{ 'p' if disk1 is match('.*[0-9]$') else '' }}2"
+    disk1_root_partition: "{{ disk1 }}{{ 'p' if disk1 is match('.*[0-9]$') else '' }}3"
+
+- name: Wait for partition nodes
+  ansible.builtin.wait_for:
+    path: "{{ item }}"
+    state: present
+    timeout: 10
+  loop:
+    - "{{ disk0_bios_partition }}"
+    - "{{ disk0_boot_partition }}"
+    - "{{ disk0_root_partition }}"
+    - "{{ disk1_bios_partition }}"
+    - "{{ disk1_boot_partition }}"
+    - "{{ disk1_root_partition }}"
+
+- name: Remove signatures at reused partition offsets
+  ansible.builtin.command:
+    argv:
+      - wipefs
+      - -af
+      - "{{ item }}"
+  loop:
+    - "{{ disk0_boot_partition }}"
+    - "{{ disk0_root_partition }}"
+    - "{{ disk1_boot_partition }}"
+    - "{{ disk1_root_partition }}"
+
+- name: Remove stale mdraid superblocks
+  ansible.builtin.command:
+    argv:
+      - mdadm
+      - --zero-superblock
+      - --force
+      - "{{ disk0_boot_partition }}"
+      - "{{ disk1_boot_partition }}"
+  register: zero_md_superblocks
+  failed_when: false
+
+- name: Create boot RAID1
+  ansible.builtin.command:
+    argv:
+      - mdadm
+      - --create
+      - "{{ boot_md }}"
+      - --metadata=1.0
+      - --name=boot
+      - --level=1
+      - --raid-devices=2
+      - --run
+      - "{{ disk0_boot_partition }}"
+      - "{{ disk1_boot_partition }}"
+
+- name: Mark boot RAID as installer-owned
+  ansible.builtin.set_fact:
+    storage_active: true
+    boot_md_created: true
+
+- name: Format boot RAID as ext4
+  community.general.filesystem:
+    dev: "{{ boot_md }}"
+    fstype: ext4
+    force: true
+    opts: -L boot
+
+- name: Format first LUKS2 container
+  community.crypto.luks_device:
+    device: "{{ disk0_root_partition }}"
+    state: present
+    type: luks2
+    label: cryptroot0
+    passphrase: "{{ luks_passphrase }}"
+  no_log: true
+
+- name: Format second LUKS2 container
+  community.crypto.luks_device:
+    device: "{{ disk1_root_partition }}"
+    state: present
+    type: luks2
+    label: cryptroot1
+    passphrase: "{{ luks_passphrase }}"
+  no_log: true
+
+- name: Open first LUKS2 container
+  community.crypto.luks_device:
+    device: "{{ disk0_root_partition }}"
+    name: cryptroot0
+    state: opened
+    passphrase: "{{ luks_passphrase }}"
+  no_log: true
+
+- name: Mark first LUKS mapping as open
+  ansible.builtin.set_fact:
+    cryptroot0_opened: true
+
+- name: Open second LUKS2 container
+  community.crypto.luks_device:
+    device: "{{ disk1_root_partition }}"
+    name: cryptroot1
+    state: opened
+    passphrase: "{{ luks_passphrase }}"
+  no_log: true
+
+- name: Mark second LUKS mapping as open
+  ansible.builtin.set_fact:
+    cryptroot1_opened: true
+    cryptroot0_device: /dev/mapper/cryptroot0
+    cryptroot1_device: /dev/mapper/cryptroot1
+
+- name: Create native Btrfs RAID1
+  ansible.builtin.command:
+    argv:
+      - mkfs.btrfs
+      - -f
+      - -L
+      - archroot
+      - -d
+      - raid1
+      - -m
+      - raid1
+      - "{{ cryptroot0_device }}"
+      - "{{ cryptroot1_device }}"
+
+- name: Create target mount directory
+  ansible.builtin.file:
+    path: "{{ target_mount }}"
+    state: directory
+    mode: "0755"
+
+- name: Mount top-level Btrfs filesystem
+  ansible.posix.mount:
+    path: "{{ target_mount }}"
+    src: "{{ cryptroot0_device }}"
+    fstype: btrfs
+    state: ephemeral
+
+- name: Mark target root mounted
+  ansible.builtin.set_fact:
+    target_root_mounted: true
+
+- name: Create Btrfs subvolumes
+  ansible.builtin.command:
+    argv:
+      - btrfs
+      - subvolume
+      - create
+      - "{{ target_mount }}/{{ item }}"
+  loop:
+    - "@"
+    - "@home"
+    - "@var_log"
+    - "@snapshots"
+
+- name: Unmount top-level Btrfs filesystem
+  ansible.posix.mount:
+    path: "{{ target_mount }}"
+    state: unmounted
+
+- name: Mark target root unmounted
+  ansible.builtin.set_fact:
+    target_root_mounted: false
+
+- name: Mount target root subvolume
+  ansible.posix.mount:
+    path: "{{ target_mount }}"
+    src: "{{ cryptroot0_device }}"
+    fstype: btrfs
+    opts: noatime,compress=zstd:3,subvol=@
+    state: ephemeral
+
+- name: Mark target root mounted for installation
+  ansible.builtin.set_fact:
+    target_root_mounted: true
+
+- name: Create target mount directories
+  ansible.builtin.file:
+    path: "{{ target_mount }}/{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - home
+    - var/log
+    - .snapshots
+    - boot
+
+- name: Mount Btrfs child subvolumes
+  ansible.posix.mount:
+    path: "{{ target_mount }}/{{ item.mountpoint }}"
+    src: "{{ cryptroot0_device }}"
+    fstype: btrfs
+    opts: "noatime,compress=zstd:3,subvol={{ item.subvolume }}"
+    state: ephemeral
+  loop:
+    - { subvolume: "@home", mountpoint: home }
+    - { subvolume: "@var_log", mountpoint: var/log }
+    - { subvolume: "@snapshots", mountpoint: .snapshots }
+
+- name: Mount boot RAID
+  ansible.posix.mount:
+    path: "{{ target_mount }}/boot"
+    src: "{{ boot_md }}"
+    fstype: ext4
+    state: ephemeral

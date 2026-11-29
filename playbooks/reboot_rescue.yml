@@ -1,0 +1,102 @@
+---
+- name: Authenticate the existing Hetzner Rescue system
+  hosts: localhost
+  gather_facts: false
+  any_errors_fatal: true
+  vars_files:
+    - ../vars/proton.yml
+  vars:
+    preflight_only: true
+  pre_tasks:
+    - name: Resolve provisioning secrets
+      ansible.builtin.set_fact:
+        provision_secrets: "{{ proton_secret_lookups }}"
+        cacheable: false
+      no_log: true
+  roles:
+    - provision_preflight
+  tasks:
+    - name: Query Rescue boot configuration without changing it
+      ansible.builtin.uri:
+        url: "https://robot-ws.your-server.de/boot/{{ robot_server_number }}/rescue"
+        method: GET
+        url_username: "{{ provision_secrets.robot_user }}"
+        url_password: "{{ provision_secrets.robot_password }}"
+        force_basic_auth: true
+        return_content: true
+        status_code: 200
+      register: robot_rescue_boot
+      failed_when: false
+      no_log: true
+
+    - name: Require readable Robot Rescue boot state
+      ansible.builtin.assert:
+        that:
+          - robot_rescue_boot.status | default(0) == 200
+          - >-
+            (robot_rescue_boot.json | default({})).get('rescue', {})
+            .get('active') is not none
+        fail_msg: >-
+          Refusing to reboot because the Rescue boot configuration could not be
+          read from Hetzner Robot. No reboot was scheduled.
+        quiet: true
+
+    - name: Refuse Rescue armed for the next boot
+      ansible.builtin.assert:
+        that:
+          - not (robot_rescue_boot.json.rescue.active | bool)
+        fail_msg: >-
+          Refusing to reboot because Hetzner Robot reports that Rescue is
+          activated for the next boot. Rebooting now would enter Rescue again.
+          No reboot was scheduled.
+        quiet: true
+
+    - name: Authenticate existing Rescue without activating it
+      ansible.builtin.import_role:
+        name: rescue_access
+        tasks_from: existing.yml
+
+- name: Reboot verified Rescue into the installed system
+  hosts: rescue
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Verify active Hetzner Rescue immediately before reboot
+      ansible.builtin.raw: >-
+        test -x /usr/bin/apt-get &&
+        test -x /root/.oldroot/nfs/install/installimage &&
+        findmnt --noheadings --types nfs,nfs4
+        --mountpoint /root/.oldroot/nfs >/dev/null
+      register: final_rescue_probe
+      changed_when: false
+      failed_when: false
+      ignore_unreachable: true
+
+    - name: Refuse endpoint that no longer verifies as Rescue
+      ansible.builtin.fail:
+        msg: >-
+          Refusing to reboot because the target no longer passes the Hetzner
+          Linux Rescue runtime checks. No reboot was scheduled.
+      when:
+        - >-
+          final_rescue_probe.unreachable | default(false) or
+          final_rescue_probe.rc | default(1) != 0
+
+    - name: Schedule graceful reboot after Ansible disconnects
+      ansible.builtin.command:
+        argv:
+          - systemd-run
+          - --unit=ansible-reboot
+          - --on-active=5s
+          - /usr/bin/systemctl
+          - reboot
+
+    - name: Confirm Rescue SSH stops
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: 22
+        connect_timeout: 3
+        sleep: 2
+        timeout: 120
+        state: stopped
+      delegate_to: localhost

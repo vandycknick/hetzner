@@ -1,0 +1,10 @@
+---
+- name: Activate and reset into Rescue when requested
+  ansible.builtin.import_tasks: activate.yml
+
+- name: Authenticate Hetzner Rescue
+  ansible.builtin.import_tasks: authenticate.yml
+  vars:
+    rescue_wait_for_shutdown: "{{ not (use_existing_rescue | bool) }}"
+    rescue_ssh_start_timeout: "{{ 15 if use_existing_rescue | bool else 300 }}"
+    rescue_verification_failure_suffix: Installation will not continue.

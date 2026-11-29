@@ -1,0 +1,15 @@
+---
+- name: Configure target base system
+  ansible.builtin.import_tasks: configure/base.yml
+
+- name: Configure target accounts and SSH
+  ansible.builtin.import_tasks: configure/accounts.yml
+
+- name: Configure target storage metadata
+  ansible.builtin.import_tasks: configure/storage.yml
+
+- name: Configure remote-unlock initramfs
+  ansible.builtin.import_tasks: configure/initramfs.yml
+
+- name: Configure target bootloader
+  ansible.builtin.import_tasks: configure/grub.yml

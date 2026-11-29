@@ -1,12 +1,9 @@
 .env
 .env.*
-!.env.example
-.direnv/
 .secrets/
+.direnv/
+.ansible/
+artifacts/
 
-# Local secrets, Robot credentials, and provisioning scratch state.
-*.secret
-*.passphrase
-*.password
-.hetzner-provision/
-hetzner-provision.*
+# Controller-local Proton Pass and Ansible runtime state.
+.proton-pass-session/

@@ -1,0 +1,236 @@
+---
+- name: Create Arch bootstrap workspace
+  ansible.builtin.tempfile:
+    state: directory
+    prefix: arch-bootstrap.
+  register: bootstrap_workspace
+
+- name: Record bootstrap workspace
+  ansible.builtin.set_fact:
+    bootstrap_temp: "{{ bootstrap_workspace.path }}"
+    bootstrap_root: "{{ bootstrap_workspace.path }}/root.x86_64"
+
+- name: Extract signed Arch bootstrap
+  ansible.builtin.unarchive:
+    src: "{{ arch_bootstrap_archive }}"
+    dest: "{{ bootstrap_temp }}"
+    remote_src: true
+
+- name: Check extracted arch-chroot
+  ansible.builtin.stat:
+    path: "{{ bootstrap_root }}/usr/bin/arch-chroot"
+  register: extracted_arch_chroot
+
+- name: Require valid extracted bootstrap
+  ansible.builtin.assert:
+    that:
+      - extracted_arch_chroot.stat.exists
+      - extracted_arch_chroot.stat.executable
+    fail_msg: Extracted Arch bootstrap is invalid
+    quiet: true
+
+- name: Bind bootstrap root onto itself
+  ansible.posix.mount:
+    path: "{{ bootstrap_root }}"
+    src: "{{ bootstrap_root }}"
+    fstype: none
+    opts: bind
+    state: ephemeral
+
+- name: Make bootstrap mount private
+  ansible.builtin.command:
+    argv:
+      - mount
+      - --make-private
+      - "{{ bootstrap_root }}"
+
+- name: Mark bootstrap mounted
+  ansible.builtin.set_fact:
+    bootstrap_root_mounted: true
+
+- name: Write bootstrap resolver configuration
+  ansible.builtin.copy:
+    content: |
+      {% for resolver in detected_dns_servers %}
+      nameserver {{ resolver }}
+      {% endfor %}
+    dest: "{{ bootstrap_root }}/etc/resolv.conf"
+    mode: "0644"
+
+- name: Initialize bootstrap pacman keyring
+  ansible.builtin.command:
+    argv:
+      - "{{ bootstrap_root }}/usr/bin/arch-chroot"
+      - "{{ bootstrap_root }}"
+      - pacman-key
+      - --init
+
+- name: Populate bootstrap pacman keyring
+  ansible.builtin.command:
+    argv:
+      - "{{ bootstrap_root }}/usr/bin/arch-chroot"
+      - "{{ bootstrap_root }}"
+      - pacman-key
+      - --populate
+      - archlinux
+
+- name: Configure bootstrap Arch mirror
+  ansible.builtin.copy:
+    content: "Server = {{ arch_mirror }}/$repo/os/$arch\n"
+    dest: "{{ bootstrap_root }}/etc/pacman.d/mirrorlist"
+    mode: "0644"
+
+- name: Synchronize bootstrap package databases
+  ansible.builtin.command:
+    argv:
+      - "{{ bootstrap_root }}/usr/bin/arch-chroot"
+      - "{{ bootstrap_root }}"
+      - pacman
+      - -Syy
+      - --noconfirm
+
+- name: Update bootstrap Arch keyring
+  ansible.builtin.command:
+    argv:
+      - "{{ bootstrap_root }}/usr/bin/arch-chroot"
+      - "{{ bootstrap_root }}"
+      - pacman
+      - -S
+      - --noconfirm
+      - --needed
+      - archlinux-keyring
+
+- name: Select microcode package
+  ansible.builtin.set_fact:
+    cpu_vendor: >-
+      {{ 'AuthenticAMD' if 'AuthenticAMD' in (ansible_facts.processor | default([])) else
+         ('GenuineIntel' if 'GenuineIntel' in (ansible_facts.processor | default([])) else '') }}
+
+- name: Build target package list
+  ansible.builtin.set_fact:
+    target_packages: >-
+      {{ ['base', 'archlinux-keyring', 'ca-certificates', 'linux', 'linux-firmware',
+          'btrfs-progs', 'cryptsetup', 'mdadm', 'grub', 'sudo', 'openssh',
+          'tinyssh', 'base-devel', 'git'] +
+         (['amd-ucode'] if cpu_vendor == 'AuthenticAMD' else
+          (['intel-ucode'] if cpu_vendor == 'GenuineIntel' else [])) }}
+
+- name: Create bootstrap target mountpoint
+  ansible.builtin.file:
+    path: "{{ bootstrap_root }}/target"
+    state: directory
+    mode: "0755"
+
+- name: Bind target tree into bootstrap
+  ansible.posix.mount:
+    path: "{{ bootstrap_root }}/target"
+    src: "{{ target_mount }}"
+    fstype: none
+    opts: rbind
+    state: ephemeral
+
+- name: Make bootstrap target mount private
+  ansible.builtin.command:
+    argv:
+      - mount
+      - --make-rprivate
+      - "{{ bootstrap_root }}/target"
+
+- name: Pacstrap target Arch system
+  ansible.builtin.command:
+    argv: >-
+      {{ [bootstrap_root + '/usr/bin/arch-chroot', bootstrap_root,
+          'pacstrap', '-G', '-M', '/target'] + target_packages }}
+
+- name: Detach bootstrap mount tree
+  ansible.builtin.shell: |
+    set -o errexit -o nounset -o pipefail
+    mount --make-rprivate {{ bootstrap_root | quote }}
+    umount --lazy {{ bootstrap_root | quote }}
+  args:
+    executable: /bin/bash
+
+- name: Mark bootstrap detached
+  ansible.builtin.set_fact:
+    bootstrap_root_mounted: false
+
+- name: Remove bootstrap workspace
+  ansible.builtin.file:
+    path: "{{ bootstrap_temp }}"
+    state: absent
+
+- name: Write temporary target resolver configuration
+  ansible.builtin.copy:
+    content: |
+      {% for resolver in detected_dns_servers %}
+      nameserver {{ resolver }}
+      {% endfor %}
+    dest: "{{ target_mount }}/etc/resolv.conf"
+    mode: "0644"
+
+- name: Configure target Arch mirror
+  ansible.builtin.copy:
+    content: "Server = {{ arch_mirror }}/$repo/os/$arch\n"
+    dest: "{{ target_mount }}/etc/pacman.d/mirrorlist"
+    mode: "0644"
+
+- name: Mount target proc API
+  ansible.posix.mount:
+    path: "{{ target_mount }}/proc"
+    src: proc
+    fstype: proc
+    state: ephemeral
+
+- name: Bind target system APIs
+  ansible.posix.mount:
+    path: "{{ target_mount }}/{{ item }}"
+    src: "/{{ item }}"
+    fstype: none
+    opts: rbind
+    state: ephemeral
+  loop:
+    - sys
+    - dev
+    - run
+
+- name: Mark target API mounts as slave
+  ansible.builtin.command:
+    argv:
+      - mount
+      - --make-rslave
+      - "{{ target_mount }}/{{ item }}"
+  loop:
+    - sys
+    - dev
+    - run
+
+- name: Mark chroot APIs mounted
+  ansible.builtin.set_fact:
+    chroot_api_mounted: true
+
+- name: Initialize target pacman keyring
+  ansible.builtin.command:
+    argv:
+      - chroot
+      - "{{ target_mount }}"
+      - pacman-key
+      - --init
+
+- name: Populate target pacman keyring
+  ansible.builtin.command:
+    argv:
+      - chroot
+      - "{{ target_mount }}"
+      - pacman-key
+      - --populate
+      - archlinux
+
+- name: Update target packages
+  ansible.builtin.command:
+    argv:
+      - chroot
+      - "{{ target_mount }}"
+      - pacman
+      - -Syu
+      - --noconfirm
+      - --disable-sandbox

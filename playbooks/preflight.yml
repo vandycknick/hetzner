@@ -1,0 +1,17 @@
+---
+- name: Validate controller and Robot inputs without changing the server
+  hosts: localhost
+  gather_facts: false
+  any_errors_fatal: true
+  vars_files:
+    - ../vars/proton.yml
+  vars:
+    preflight_only: true
+  pre_tasks:
+    - name: Resolve provisioning secrets
+      ansible.builtin.set_fact:
+        provision_secrets: "{{ proton_secret_lookups }}"
+        cacheable: false
+      no_log: true
+  roles:
+    - provision_preflight

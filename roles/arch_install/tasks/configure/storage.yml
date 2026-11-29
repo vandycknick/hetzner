@@ -1,0 +1,64 @@
+---
+- name: Read Btrfs filesystem UUID
+  ansible.builtin.command:
+    argv: [blkid, -s, UUID, -o, value, "{{ cryptroot0_device }}"]
+  register: btrfs_uuid_result
+  changed_when: false
+
+- name: Read boot filesystem UUID
+  ansible.builtin.command:
+    argv: [blkid, -s, UUID, -o, value, "{{ boot_md }}"]
+  register: boot_uuid_result
+  changed_when: false
+
+- name: Read first LUKS UUID
+  ansible.builtin.command:
+    argv: [cryptsetup, luksUUID, "{{ disk0_root_partition }}"]
+  register: luks0_uuid_result
+  changed_when: false
+
+- name: Read second LUKS UUID
+  ansible.builtin.command:
+    argv: [cryptsetup, luksUUID, "{{ disk1_root_partition }}"]
+  register: luks1_uuid_result
+  changed_when: false
+
+- name: Record storage UUIDs
+  ansible.builtin.set_fact:
+    btrfs_uuid: "{{ btrfs_uuid_result.stdout }}"
+    boot_uuid: "{{ boot_uuid_result.stdout }}"
+    luks0_uuid: "{{ luks0_uuid_result.stdout }}"
+    luks1_uuid: "{{ luks1_uuid_result.stdout }}"
+
+- name: Write target fstab
+  ansible.builtin.template:
+    src: fstab.j2
+    dest: "{{ target_mount }}/etc/fstab"
+    mode: "0644"
+
+- name: Write initramfs crypttab
+  ansible.builtin.template:
+    src: crypttab.j2
+    dest: "{{ target_mount }}/etc/crypttab.initramfs"
+    mode: "0600"
+
+- name: Write target crypttab
+  ansible.builtin.template:
+    src: crypttab.j2
+    dest: "{{ target_mount }}/etc/crypttab"
+    mode: "0600"
+
+- name: Generate mdadm configuration
+  ansible.builtin.command:
+    argv:
+      - mdadm
+      - --detail
+      - --scan
+  register: mdadm_scan
+  changed_when: false
+
+- name: Write target mdadm configuration
+  ansible.builtin.copy:
+    content: "{{ mdadm_scan.stdout }}\n"
+    dest: "{{ target_mount }}/etc/mdadm.conf"
+    mode: "0644"

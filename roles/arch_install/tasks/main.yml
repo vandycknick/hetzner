@@ -1,0 +1,27 @@
+---
+- name: Run destructive Arch installation
+  block:
+    - name: Validate Rescue and installation inputs
+      ansible.builtin.import_tasks: preflight.yml
+
+    - name: Create target storage
+      ansible.builtin.import_tasks: storage.yml
+
+    - name: Bootstrap target Arch system
+      ansible.builtin.import_tasks: bootstrap.yml
+
+    - name: Configure target Arch system
+      ansible.builtin.import_tasks: configure.yml
+
+    - name: Validate completed target
+      ansible.builtin.import_tasks: validate.yml
+
+  rescue:
+    - name: Clean installer-owned resources
+      ansible.builtin.import_tasks: cleanup.yml
+
+    - name: Report installation failure
+      ansible.builtin.fail:
+        msg: >-
+          Installation failed. Installer-owned mounts, LUKS mappings, and
+          mdraid resources were cleaned up where possible; the server remains in Rescue.

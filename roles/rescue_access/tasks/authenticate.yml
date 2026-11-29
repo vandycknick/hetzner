@@ -1,0 +1,76 @@
+---
+- name: Create controller runtime directory
+  ansible.builtin.file:
+    path: "{{ playbook_dir }}/../.ansible"
+    state: directory
+    mode: "0700"
+
+- name: Initialize per-run Rescue known-hosts file
+  ansible.builtin.copy:
+    content: ""
+    dest: "{{ playbook_dir }}/../.ansible/rescue_known_hosts"
+    mode: "0600"
+  changed_when: false
+
+- name: Write per-run Rescue public identity
+  ansible.builtin.copy:
+    content: "{{ rescue_agent_public_key.split()[0:2] | join(' ') }}\n"
+    dest: "{{ playbook_dir }}/../.ansible/rescue_identity.pub"
+    mode: "0600"
+  changed_when: false
+
+- name: Initialize Rescue verification state
+  ansible.builtin.set_fact:
+    rescue_verified: false
+    rescue_known_hosts_file: "{{ playbook_dir }}/../.ansible/rescue_known_hosts"
+    rescue_identity_file: "{{ playbook_dir }}/../.ansible/rescue_identity.pub"
+
+- name: Verify authenticated Hetzner Rescue
+  ansible.builtin.include_tasks: verify.yml
+
+- name: Describe failed Rescue verification
+  ansible.builtin.set_fact:
+    rescue_verification_failure: >-
+      {% if (rescue_wait_for_shutdown | bool) and
+            (rescue_shutdown.state | default('')) != 'stopped' %}
+      The previous SSH service did not stop after the Hetzner hardware reset.
+      {% elif (rescue_port.state | default('')) != 'started' %}
+      No SSH service became reachable at {{ robot_server_ip }}:22 within
+      {{ rescue_ssh_start_timeout }} seconds.
+      {% elif (rescue_keyscan.rc | default(1)) != 0 or
+              (rescue_keyscan.stdout | default('') | length) == 0 %}
+      SSH responded at {{ robot_server_ip }}:22, but its host keys could not be read.
+      {% elif rescue_probe.unreachable | default(false) %}
+      SSH responded at {{ robot_server_ip }}:22, but the configured Rescue
+      identity could not authenticate as root. The installed operating system
+      may already be running.
+      {% elif (rescue_probe.rc | default(1)) != 0 %}
+      The authenticated host at {{ robot_server_ip }} is not a verified Hetzner
+      Linux Rescue system. The required installimage marker or Rescue NFS mount
+      is absent; the installed operating system may already be running.
+      {% else %}
+      The host at {{ robot_server_ip }} did not pass Hetzner Rescue verification.
+      {% endif %}
+  when: not (rescue_verified | bool)
+
+- name: Refuse unverified Rescue endpoint
+  ansible.builtin.fail:
+    msg: >-
+      {{ rescue_verification_failure }}
+      {{ rescue_verification_failure_suffix | default('Refusing to continue.') }}
+  when: not (rescue_verified | bool)
+
+- name: Add verified Rescue host to in-memory inventory
+  ansible.builtin.add_host:
+    name: hetzner_rescue
+    groups: rescue
+    ansible_host: "{{ robot_server_ip }}"
+    ansible_user: root
+    ansible_private_key_file: "{{ rescue_identity_file }}"
+    ansible_ssh_common_args: >-
+      -o BatchMode=yes -o IdentitiesOnly=yes
+      -o StrictHostKeyChecking=yes
+      -o UserKnownHostsFile={{ rescue_known_hosts_file }}
+      -o GlobalKnownHostsFile=/dev/null
+    ansible_remote_tmp: /run/ansible/tmp
+  no_log: true

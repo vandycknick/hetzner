@@ -1,0 +1,41 @@
+---
+- name: Clean installer-owned Rescue resources
+  ansible.builtin.shell: |
+    set +o errexit
+
+    target={{ target_mount | quote }}
+    bootstrap={{ bootstrap_root | default('') | quote }}
+
+    if [ "{{ aur_build_user_created | default(false) | bool | lower }}" = true ] && [ -x "$target/usr/bin/userdel" ]; then
+      chroot "$target" userdel -r aurbuild >/dev/null 2>&1 || true
+    fi
+
+    if [ -n "$bootstrap" ] && mountpoint -q "$bootstrap"; then
+      mount --make-rprivate "$bootstrap" >/dev/null 2>&1 || true
+      umount --lazy "$bootstrap" >/dev/null 2>&1 || true
+    fi
+    if [ -n "{{ bootstrap_temp | default('') }}" ]; then
+      rm -rf -- {{ bootstrap_temp | default('/nonexistent') | quote }}
+    fi
+
+    if mountpoint -q "$target"; then
+      mount --make-rprivate "$target" >/dev/null 2>&1 || true
+      for api in run dev sys proc; do
+        mountpoint -q "$target/$api" && umount --lazy "$target/$api" >/dev/null 2>&1 || true
+      done
+      umount --recursive "$target" >/dev/null 2>&1 || umount --lazy "$target" >/dev/null 2>&1 || true
+    fi
+
+    if [ "{{ cryptroot1_opened | default(false) | bool | lower }}" = true ]; then
+      cryptsetup close cryptroot1 >/dev/null 2>&1 || true
+    fi
+    if [ "{{ cryptroot0_opened | default(false) | bool | lower }}" = true ]; then
+      cryptsetup close cryptroot0 >/dev/null 2>&1 || true
+    fi
+    if [ "{{ boot_md_created | default(false) | bool | lower }}" = true ]; then
+      mdadm --stop {{ boot_md | quote }} >/dev/null 2>&1 || true
+    fi
+  args:
+    executable: /bin/bash
+  changed_when: false
+  failed_when: false

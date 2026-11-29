@@ -1,112 +1,143 @@
-# Hetzner Arch Rescue Installer
+# Hetzner Arch Rescue Playbook
 
-`install.sh` installs Arch Linux on a Hetzner dedicated server from the Linux
-Rescue System. It creates BIOS boot partitions, RAID1 `/boot`, two LUKS2
-devices, and a Btrfs RAID1 root. It is intentionally destructive.
+Destructive Ansible provisioning for an x86_64 Hetzner dedicated server. It
+boots the Linux Rescue System and installs Arch Linux with:
 
-## Local provisioning
+- Legacy BIOS GRUB on both disks
+- RAID1 `/boot`
+- two LUKS2 root containers with Btrfs RAID1
+- OpenSSH administration and TinySSH remote unlock
+- systemd-networkd configured from the active Rescue network
 
-Create a dedicated Robot Webservice user in Robot under **Settings > Web
-service and app settings**. Register the Rescue SSH public key under Robot
-SSH keys and put its Robot fingerprint in the environment file. The
-orchestrator does not create or register Robot keys.
+The completed system remains mounted at `/mnt` for inspection. A separate
+playbook verifies the active Rescue environment before rebooting it.
 
-Start with `.env.example`, create a private `.env`, and set the required local
-configuration:
+> **Warning:** provisioning wipes both configured disks. Verify the Robot
+> server number, disk paths, and disk serials before running it.
 
-- `ROBOT_USER`, `ROBOT_SERVER_NUMBER`, and `ROBOT_KEY_FINGERPRINT`
-- `RESCUE_SSH_PRIVATE_KEY`, the local private half of the registered Rescue key
-- `LOCAL_LOGIN_KEY_FILE` and `LOCAL_UNLOCK_KEY_FILE`, public key files
-- `LOCAL_LUKS_PASSPHRASE_FILE` and `LOCAL_ADMIN_PASSWORD_FILE`, nonempty files
-  protected from group and other reads; their first lines are used
-- `ROBOT_PASSWORD_FILE`, also nonempty and private, or enter the password at the
-  secure terminal prompt
+## Quick Start
 
-The repository ignores both `.env` and `.secrets/`; keeping the referenced
-password and passphrase files under `.secrets/` prevents accidental staging.
+### 1. Open the development shell
 
-Run `./provision.sh` or `./provision.sh --env path/to/env`. The env file is
-sourced only on the local machine. `provision.sh` sends Robot API credentials
-through a mode-0600 temporary curl config, never sends Robot credentials, the
-Rescue private key, or the original env file to the server, and removes its
-local temporary files.
-
-If the server is already booted into Hetzner Rescue, skip activation and reset:
+Install Nix with flakes enabled, then log in using the pinned tool environment:
 
 ```bash
-nix develop -c ./provision.sh --env .env --existing-rescue
+nix develop -c pass-cli login
 ```
 
-The flag still verifies the Rescue-only `installimage` path before uploading
-secrets or starting the installer.
+### 2. Create Proton Pass items
 
-From outside the development shell, run it with
-`nix develop -c ./provision.sh --env .env`.
+Create these three items in one Proton Pass vault:
 
-The script queries Robot server and boot metadata, activates Linux Rescue with
-the already-registered key fingerprint, then resets the server. It prefers a
-software reset and, if Rescue SSH does not appear within five minutes, tries an
-advertised hardware reset unless `ROBOT_RESET_TYPE` is set. It builds a
-temporary `known_hosts` file and accepts a first-seen key only when the
-authenticated host exposes `apt-get` and Hetzner's Rescue-only absolute
-`installimage` path. This is trust on first use: it protects later connections
-in the same run from host-key changes, but the first connection is not
-independently protected against an active man-in-the-middle attack. Every file
-transfer and installer command uses strict verification against the pinned key.
+| Item | Required fields |
+| --- | --- |
+| Robot login | `username`, `password` |
+| Server login | `username`, `password`; custom fields `id_rsa.pub`, `luks` |
+| Initramfs key | custom field `Public key` containing an Ed25519 public key |
 
-After pinned Rescue SSH is available, only the installer allowlist and copied
-public/secret files are placed in `/run/hetzner-installer` on Rescue. The
-directory is removed after the installer exits, including on an installer
-failure. Installer booleans must be lower-case `yes` or `no`.
+The Server login becomes the target administrator. Its public key and the
+Initramfs public key must be different.
 
-Input validation is intentionally shallow. The launcher checks that required
-values and files are present and that secret files have private permissions;
-the caller is responsible for supplying valid SSH keys, account names, network
-values, passwords, and passphrases. The installer retains only destructive
-safety checks, Rescue/hardware checks, and validation of the generated system.
-
-`WIPE_DISKS='yes'` is required for the installer to proceed. It permanently
-erases both configured disks. Review disk and network settings before invoking
-the provisioner. Set `AUTO_REBOOT='no'` if you want to inspect the completed
-system in Rescue before rebooting. With `AUTO_REBOOT='yes'`, the launcher
-treats the SSH disconnect after the installer's clean storage teardown as the
-expected reboot transition.
-
-## Nix development shell
-
-Use `nix develop` for local Bash tooling only. It provides Bash, curl, jq,
-OpenSSH, ShellCheck, shfmt, coreutils, and CA certificates; it does not package
-server-side installation software.
-
-Run all syntax and formatting checks before the files are committed with
-`nix flake check "path:$PWD"`; once tracked by Git, plain `nix flake check`
-works too. Format Nix files with `nix fmt`.
-
-## Initramfs SSH dependency
-
-The systemd initramfs still needs networking and SSH hooks for remote LUKS
-unlock. The current ArchWiki recommendation for those hooks is the
-`mkinitcpio-systemd-extras` AUR package, which this installer builds. The
-official `systemd-tool` approach is more bespoke, and the old official BusyBox
-hooks are not recommended for this systemd initramfs design.
-
-The Hetzner Rescue image supplies the Arch bootstrap and detached signature on
-its NFS mount but may omit the adjacent `release-key.pgp`. The installer uses
-Debian's `archlinux-keyring` package and `gpgv` to verify that signature against
-the packaged Arch Linux keyring before touching either disk. Its armored
-keyring is converted to a private temporary GPG keyring and removed immediately
-after verification.
-
-## Direct Rescue use
-
-For a manual Rescue session, copy `install.sh`, the normal login public key,
-the distinct initramfs unlock public key, and one-line secret files to the
-Rescue System. Export the installer variables and run it as root:
+Find the stable Share and Item IDs:
 
 ```bash
-export LOGIN_KEY_FILE=/root/login.pub
-export UNLOCK_KEY_FILE=/root/unlock.pub
-export LUKS_PASSPHRASE_FILE=/root/luks-passphrase
-export ADMIN_PASSWORD_FILE=/root/admin-password
-WIPE_DISKS=yes AUTO_REBOOT=no ROOT_SSH_FALLBACK=yes ./install.sh
+pass-cli vault list --output json
+pass-cli item list --share-id SHARE_ID --output json
 ```
+
+Set all four identifiers in `vars/proton.yml`:
+
+```yaml
+proton_pass:
+  vault_name: Development
+  share_id: "..."
+  robot_item_id: "..."
+  server_item_id: "..."
+  initramfs_item_id: "..."
+```
+
+Only the vault name, IDs, and lookup expressions are committed. Resolved
+secrets stay in controller memory.
+
+### 3. Configure the server
+
+Edit `inventory/group_vars/all.yml` and review at least:
+
+- `robot_server_number`
+- `robot_rescue_key_fingerprint`
+- `target_hostname`
+- `timezone`
+- both `target_disks` entries
+- `initramfs_ssh_port`
+
+Disk serials are optional but strongly recommended. The Rescue key fingerprint
+must identify a key already registered in Hetzner Robot. Load its private key
+into the current SSH agent:
+
+```bash
+ssh-add -l
+```
+
+### 4. Run the safe preflight
+
+```bash
+nix develop -c ansible-playbook playbooks/preflight.yml
+```
+
+This reads Proton Pass and Robot metadata but does not activate Rescue, reset
+the server, inspect disks, or modify the server.
+
+### 5. Provision
+
+Pass the exact Robot server number as the destructive confirmation:
+
+```bash
+nix develop -c ansible-playbook playbooks/provision.yml \
+  -e confirm_destroy_server=1234567
+```
+
+To use an already-running Rescue environment without activating or resetting
+the server:
+
+```bash
+nix develop -c ansible-playbook playbooks/provision.yml \
+  -e use_existing_rescue=true \
+  -e confirm_destroy_server=1234567
+```
+
+## First Boot
+
+After successful validation:
+
+1. Inspect `/mnt` and the generated `artifacts/SERVER_NUMBER.md` runbook.
+2. Install the generated TinySSH and OpenSSH host keys from its copyable
+   `known_hosts` block.
+3. Follow its instructions to reboot the verified Rescue environment, unlock
+   the encrypted root devices, connect to Arch, and validate the system.
+
+The reboot playbook refuses to continue if Robot still has Rescue armed for the
+next boot or if the current SSH endpoint does not pass the Hetzner Rescue
+runtime checks.
+
+## Workflow
+
+The playbooks use three lifecycle roles:
+
+| Role | Responsibility |
+| --- | --- |
+| `provision_preflight` | Validate configuration, secrets, SSH identity, and Robot capabilities |
+| `rescue_access` | Activate and authenticate Rescue, then add it to in-memory inventory |
+| `arch_install` | Validate disks, install Arch, configure the target, validate it, and clean up on failure |
+
+Rescue host keys are trusted on first use. The authenticated Rescue marker
+protects subsequent connections in the same run, but first contact cannot
+prevent an active man-in-the-middle attack.
+
+## Checks
+
+```bash
+nix flake check "path:$PWD"
+```
+
+Static checks cannot validate physical disk identity, Robot reset behavior,
+BIOS boot, or the first remote-unlock boot.

@@ -1,0 +1,62 @@
+---
+- name: Query Robot server metadata
+  community.hrobot.server_info:
+    hetzner_user: "{{ provision_secrets.robot_user }}"
+    hetzner_password: "{{ provision_secrets.robot_password }}"
+    server_number: "{{ robot_server_number }}"
+  register: robot_server_info
+  no_log: true
+
+- name: Validate Robot server capabilities
+  ansible.builtin.assert:
+    that:
+      - robot_server_info.servers | length == 1
+      - robot_server_info.servers[0].rescue | bool
+      - robot_server_info.servers[0].reset | bool
+      - robot_server_info.servers[0].server_ip is match('^[0-9]{1,3}(\.[0-9]{1,3}){3}$')
+    fail_msg: Robot did not return a usable Rescue-capable server
+    quiet: true
+
+- name: Record Robot server address
+  ansible.builtin.set_fact:
+    robot_server_ip: "{{ robot_server_info.servers[0].server_ip }}"
+
+- name: Query registered Robot SSH keys
+  community.hrobot.ssh_key_info:
+    hetzner_user: "{{ provision_secrets.robot_user }}"
+    hetzner_password: "{{ provision_secrets.robot_password }}"
+  register: robot_ssh_keys
+  no_log: true
+
+- name: Verify Rescue key fingerprint is registered in Robot
+  ansible.builtin.assert:
+    that:
+      - robot_rescue_key_fingerprint in robot_ssh_keys.ssh_keys | map(attribute='fingerprint') | list
+    fail_msg: The configured Rescue key fingerprint is not registered in Hetzner Robot
+    quiet: true
+
+- name: Query supported reset methods
+  community.hrobot.reset_info:
+    hetzner_user: "{{ provision_secrets.robot_user }}"
+    hetzner_password: "{{ provision_secrets.robot_password }}"
+    server_number: "{{ robot_server_number }}"
+  register: robot_reset_info
+  no_log: true
+
+- name: Require hardware reset support
+  ansible.builtin.assert:
+    that:
+      - "'hardware' in robot_reset_info.reset.type"
+    fail_msg: Robot does not advertise hardware reset support for this server
+    quiet: true
+
+- name: Display non-secret Robot preflight summary
+  ansible.builtin.debug:
+    msg:
+      server_number: "{{ robot_server_number }}"
+      server_ip: "{{ robot_server_ip }}"
+      product: "{{ robot_server_info.servers[0].product }}"
+      datacenter: "{{ robot_server_info.servers[0].dc }}"
+      reset_method: hardware
+      target_hostname: "{{ target_hostname }}"
+      target_disks: "{{ target_disks }}"
