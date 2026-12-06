@@ -36,6 +36,7 @@ The previous Arch Linux + Ansible setup is in git history under the
 | `hosts/nixner/ssh.nix` | Users, OpenSSH, firewall |
 | `hosts/nixner/tailscale.nix` | Tailscale and Tailscale SSH |
 | `hosts/nixner/rex.nix` | Rex personal server for `nickvd` |
+| `hosts/nixner/opencode.nix` | OpenCode server for `nickvd`, on the tailnet via Tailscale Serve |
 | `hosts/nixner/host-keys/` | Public host keys from the last install |
 | `scripts/` | `nix run .#…` helpers |
 
@@ -194,6 +195,35 @@ ssh -t nixner 'chmod 600 ~/.ssh/agent_ed25519 && ssh-add ~/.ssh/agent_ed25519'
 
 Update later with `git -C ~/.dotfiles pull --ff-only && dot switch`, or
 `dot update`.
+
+## OpenCode
+
+`hosts/nixner/opencode.nix` runs an OpenCode server as `nickvd` (systemd
+user service `opencode`) on `127.0.0.1:49374`. Tailscale Serve publishes it
+on the tailnet only, at `https://nixner.kudu-pancake.ts.net`. It uses the
+`opencode` binary from the dotfiles, so it matches the Mac's version. It starts
+from a fish login shell, so tools get your dotfiles environment (agent
+identity, gpg-agent SSH socket).
+
+Attach the desktop app or a CLI with a one-time pairing link (single use,
+valid for 5 minutes; sessions last 30 days):
+
+```bash
+ssh nixner opencode pair --url https://nixner.kudu-pancake.ts.net
+```
+
+Paste the link into the desktop app's server address field, or open it in a
+browser for the web UI.
+
+```bash
+ssh nixner systemctl --user status opencode     # state
+ssh nixner journalctl --user -u opencode -f     # logs
+ssh nixner systemctl --user restart opencode    # after `dot update` bumps opencode
+ssh root@nixner tailscale serve status          # the tailnet HTTPS mapping
+```
+
+Upgrades don't restart the server. A new opencode from the dotfiles takes over
+after `systemctl --user restart opencode`.
 
 ## Rex
 
