@@ -1,9 +1,9 @@
 .env
 .env.*
-.secrets/
 .direnv/
+result
+result-*
+
+# Old Ansible runtime state and generated runbooks (pre-NixOS).
 .ansible/
 artifacts/
-
-# Controller-local Proton Pass and Ansible runtime state.
-.proton-pass-session/

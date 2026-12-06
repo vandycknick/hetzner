@@ -1,92 +1,122 @@
 {
-  description = "Local tooling for Hetzner Rescue provisioning";
+  description = "NixOS on a Hetzner dedicated server (nixner)";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-
-  inputs.proton-pass-ansible = {
-    url = "github:protonpass/proton-pass-ansible-integration/4bd0741c347646060ec59c73f8adf7ed8e706cf3";
-    flake = false;
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
+    disko = {
+      url = "github:nix-community/disko";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    # Rex (hosts/nixner/rex.nix). Not nixpkgs' `rex`, an unrelated Perl tool.
+    # The flake packages Superlogical's release binary; `nix flake update rex`
+    # moves to the newest stable release.
+    rex = {
+      url = "https://pkgs.superlogical.com/rex/nix/stable.tar.gz";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
-    { nixpkgs, proton-pass-ansible, ... }:
+    {
+      self,
+      nixpkgs,
+      disko,
+      rex,
+      ...
+    }:
     let
+      facts = import ./hosts/nixner/facts.nix;
+
       systems = [
         "aarch64-darwin"
         "aarch64-linux"
         "x86_64-linux"
       ];
-      forAllSystems = nixpkgs.lib.genAttrs systems;
+      forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+
+      scripts =
+        pkgs:
+        let
+          factsJson = pkgs.writeText "nixner-facts.json" (builtins.toJSON facts);
+          mkScript =
+            name: runtimeInputs:
+            pkgs.writeShellApplication {
+              name = "nixner-${name}";
+              runtimeInputs =
+                with pkgs;
+                [
+                  coreutils
+                  gawk
+                  gnugrep
+                  gnused
+                  jq
+                  openssh
+                  proton-pass-cli
+                ]
+                ++ runtimeInputs;
+              text = ''
+                export NIXNER_FACTS=${factsJson}
+                ${builtins.readFile ./scripts/common.sh}
+                ${builtins.readFile (./scripts + "/${name}.sh")}
+              '';
+            };
+        in
+        {
+          rescue = mkScript "rescue" [ pkgs.curl ];
+          install = mkScript "install" [
+            pkgs.git
+            pkgs.nixos-anywhere
+            pkgs.openssl
+          ];
+          unlock = mkScript "unlock" [ ];
+          deploy = mkScript "deploy" [ pkgs.git ];
+          allowlist = mkScript "allowlist" [ ];
+        };
     in
     {
-      devShells = forAllSystems (
-        system:
-        let
-          pkgs = import nixpkgs { inherit system; };
-        in
-        {
-          default = pkgs.mkShell {
-            packages = with pkgs; [
-              ansible
-              ansible-lint
-              curl
-              jq
-              openssh
-              proton-pass-cli
-              coreutils
-              gnugrep
-              cacert
-            ];
+      inherit facts;
 
-            shellHook = ''
-              export ANSIBLE_LOOKUP_PLUGINS="${proton-pass-ansible}/lookup_plugins''${ANSIBLE_LOOKUP_PLUGINS:+:$ANSIBLE_LOOKUP_PLUGINS}"
-            '';
-          };
-        }
+      nixosConfigurations.${facts.hostname} = nixpkgs.lib.nixosSystem {
+        specialArgs = { inherit facts rex; };
+        modules = [
+          disko.nixosModules.disko
+          ./hosts/nixner/configuration.nix
+        ];
+      };
+
+      packages = forAllSystems scripts;
+
+      apps = forAllSystems (
+        pkgs:
+        builtins.mapAttrs (name: drv: {
+          type = "app";
+          program = "${drv}/bin/nixner-${name}";
+          meta.description = "nixner ${name}";
+        }) (scripts pkgs)
       );
+
+      devShells = forAllSystems (pkgs: {
+        default = pkgs.mkShell {
+          packages = with pkgs; [
+            curl
+            jq
+            nixfmt
+            nixos-anywhere
+            openssh
+            proton-pass-cli
+            shellcheck
+          ];
+        };
+      });
 
       checks = forAllSystems (
-        system:
-        let
-          pkgs = import nixpkgs { inherit system; };
-          source = ./.;
-        in
-        {
-          ansible =
-            pkgs.runCommand "ansible-checks"
-              {
-                nativeBuildInputs = with pkgs; [
-                  ansible
-                  ansible-lint
-                  openssh
-                ];
-                ANSIBLE_LOOKUP_PLUGINS = "${proton-pass-ansible}/lookup_plugins";
-              }
-              ''
-                    cp -R ${source} source
-                    chmod -R u+w source
-                cd source
-                export HOME="$TMPDIR/home"
-                export ANSIBLE_LOCAL_TEMP="$TMPDIR/ansible-local"
-                mkdir -p "$HOME" "$ANSIBLE_LOCAL_TEMP"
-                    ansible-doc community.hrobot.boot >/dev/null
-                    ansible-doc community.hrobot.reset >/dev/null
-                    ansible-doc ansible.builtin.mount_facts >/dev/null
-                    ansible-doc ansible.posix.mount >/dev/null
-                    ansible-doc community.crypto.luks_device >/dev/null
-                    ansible-doc community.general.filesystem >/dev/null
-                    ansible-doc -t filter ansible.utils.ipv4 >/dev/null
-                    ansible-doc -t filter ansible.utils.ipv6 >/dev/null
-                    ansible-doc -t lookup proton_pass >/dev/null
-                    ansible-playbook --syntax-check playbooks/preflight.yml
-                    ansible-playbook --syntax-check playbooks/provision.yml
-                    ansible-playbook --syntax-check playbooks/reboot_rescue.yml
-                    ansible-lint --offline playbooks roles vars
-                    touch $out
-              '';
+        pkgs:
+        scripts pkgs
+        // nixpkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
+          nixner = self.nixosConfigurations.${facts.hostname}.config.system.build.toplevel;
         }
       );
 
-      formatter = forAllSystems (system: (import nixpkgs { inherit system; }).nixfmt);
+      formatter = forAllSystems (pkgs: pkgs.nixfmt);
     };
 }

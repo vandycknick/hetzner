@@ -1,7 +1,0 @@
----
-offline: true
-skip_list:
-  # These roles intentionally share lifecycle facts across the Rescue workflow.
-  - var-naming[no-role-prefix]
-  # Destructive and chroot commands are action-oriented, not convergent tasks.
-  - no-changed-when

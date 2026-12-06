@@ -1,143 +1,289 @@
-# Hetzner Arch Rescue Playbook
+# nixner: NixOS on Hetzner
 
-Destructive Ansible provisioning for an x86_64 Hetzner dedicated server. It
-boots the Linux Rescue System and installs Arch Linux with:
+NixOS 26.11 on a Hetzner AX41 dedicated server (Robot #3051824), managed from
+this flake.
 
-- Legacy BIOS GRUB on both disks
-- RAID1 `/boot`
-- two LUKS2 root containers with Btrfs RAID1
-- OpenSSH administration and TinySSH remote unlock
-- systemd-networkd configured from the active Rescue network
+- **Storage:** two NVMe disks, each a LUKS2 container, combined into one Btrfs
+  filesystem (data `raid0`, metadata `raid1`). You get the full combined
+  capacity with no redundancy: losing a disk loses the system. Development
+  box only.
+- **Boot:** Legacy BIOS GRUB on both disks, `/boot` (ext4) on the first disk.
+  Kernel: `linuxPackages_latest` (7.x).
+- **Remote unlock:** an OpenSSH server runs in the systemd initrd on port
+  2222, reachable from anywhere, YubiKey key only. You enter the passphrase
+  once and it unlocks both disks.
+- **Access:** Tailscale SSH is the main way in. Public OpenSSH on port 22 is
+  only open to the home IP, for both `nickvd` and `root`, with the YubiKey
+  key. It's the way back in if Tailscale or an update breaks. The home IP
+  isn't in this repo: it comes from Proton Pass and is loaded into the
+  firewall at runtime.
+- **Rex:** a personal Rex server runs as `nickvd`, reachable over Tailscale
+  SSH at `ssh://nickvd@nixner`.
+- **Updates:** the server pulls `github:vandycknick/hetzner#nixner` every hour.
 
-The completed system remains mounted at `/mnt` for inspection. A separate
-playbook verifies the active Rescue environment before rebooting it.
+The previous Arch Linux + Ansible setup is in git history under the
+`arch-ansible-final` tag.
 
-> **Warning:** provisioning wipes both configured disks. Verify the Robot
-> server number, disk paths, and disk serials before running it.
+## Layout
 
-## Quick Start
+| Path | Purpose |
+| --- | --- |
+| `hosts/nixner/facts.nix` | All non-secret settings: IPs, disks, keys, Proton Pass IDs |
+| `hosts/nixner/configuration.nix` | Base system, kernel, autoUpgrade |
+| `hosts/nixner/disko.nix` | Partitioning, LUKS, Btrfs layout |
+| `hosts/nixner/network.nix` | Static Hetzner network (system and initrd) |
+| `hosts/nixner/initrd-unlock.nix` | SSH in the initrd for LUKS unlock |
+| `hosts/nixner/ssh.nix` | Users, OpenSSH, firewall |
+| `hosts/nixner/tailscale.nix` | Tailscale and Tailscale SSH |
+| `hosts/nixner/rex.nix` | Rex personal server for `nickvd` |
+| `hosts/nixner/host-keys/` | Public host keys from the last install |
+| `scripts/` | `nix run .#…` helpers |
 
-### 1. Open the development shell
+## Secrets
 
-Install Nix with flakes enabled, then log in using the pinned tool environment:
+Secrets never go in this (public) repository. They come from Proton Pass
+(vault `Development`) when they're needed:
+
+| Item | Fields | Used by |
+| --- | --- | --- |
+| Robot login | `username`, `password` | `rescue` (Robot API) |
+| Server | `username` | must match `adminUser` in `facts.nix` |
+| Server | `password` | `install`: hashed locally and copied to `/etc/secrets/nickvd.passwd` (sudo password) |
+| Server | `luks` | `install` (formatting), `unlock` (every boot) |
+| Server | `id_rsa.pub` | must match `sshPublicKey` in `facts.nix` |
+| Server | `tailscale` | `install`: one-time Tailscale auth key, copied to `/etc/secrets/tailscale-authkey` |
+| Server | `home_ip` | `install`, `allowlist`: addresses allowed to use public SSH (comma or space separated, IPv4/IPv6, CIDR allowed), copied to `/etc/secrets/ssh-allowed-ips` |
+
+The `tailscale` field must hold a **one-time, untagged** auth key that you
+create yourself (Tailscale admin → Settings → Keys → Generate auth key). A
+device that joins with an untagged key you created is owned by your user,
+like a browser login. Keys expire after at most 90 days, so create a new one
+right before each reinstall. The running server never needs it again.
+
+The YubiKey public key and username are also committed in `facts.nix`. The
+server rebuilds itself from GitHub, so its configuration has to be complete
+without Proton Pass. `install` refuses to continue if they don't match
+Proton Pass.
+
+Log in to Proton Pass first:
 
 ```bash
 nix develop -c pass-cli login
 ```
 
-### 2. Create Proton Pass items
+## First install
 
-Create these three items in one Proton Pass vault:
-
-| Item | Required fields |
-| --- | --- |
-| Robot login | `username`, `password` |
-| Server login | `username`, `password`; custom fields `id_rsa.pub`, `luks` |
-| Initramfs key | custom field `Public key` containing an Ed25519 public key |
-
-The Server login becomes the target administrator. Its public key and the
-Initramfs public key must be different.
-
-Find the stable Share and Item IDs:
+You need the YubiKey and the Hetzner Rescue key loaded in your SSH agent
+(`ssh-add -l`). Run this from the home IP.
 
 ```bash
-pass-cli vault list --output json
-pass-cli item list --share-id SHARE_ID --output json
+# 1. Arm Rescue and hardware-reset the server into it (reboots the server)
+nix run .#rescue -- --confirm 3051824
+
+# 2. WIPE BOTH DISKS and install NixOS from this checkout
+nix run .#install -- --confirm 3051824
+
+# 3. Unlock the disks (copies the passphrase to the clipboard; paste it).
+#    On first boot the server joins your tailnet by itself, with Tailscale SSH on.
+nix run .#unlock
+
+# 4. Commit the new public host keys, then push
+git add hosts/nixner/host-keys
+git commit -m "nixner: host keys"
+git push
 ```
 
-Set all four identifiers in `vars/proton.yml`:
+What `install` does:
 
-```yaml
-proton_pass:
-  vault_name: Development
-  share_id: "..."
-  robot_item_id: "..."
-  server_item_id: "..."
-  initramfs_item_id: "..."
-```
+1. Reads the Server item from Proton Pass and checks it against `facts.nix`.
+2. Checks that the target really is Hetzner Rescue in BIOS mode, that both
+   disks exist, that the IPv4 address and gateway match `facts.nix`, and that
+   the NIC driver is in `network.initrdNicDrivers` (otherwise the initrd would
+   have no network and you couldn't unlock).
+3. Generates the OpenSSH and initrd SSH host keys, hashes the password, and
+   prepares the Tailscale auth key.
+4. Runs `nixos-anywhere`: kexec into a NixOS installer, partition with disko,
+   build on the server, install, reboot.
+5. Pins the new host keys in `~/.ssh/known_hosts` and writes them to
+   `hosts/nixner/host-keys/`.
 
-Only the vault name, IDs, and lookup expressions are committed. Resolved
-secrets stay in controller memory.
+### Tailscale admin console, once
 
-### 3. Configure the server
+- **Machines → nixner → Disable key expiry.** Otherwise the node logs out
+  after about 180 days. The home-IP SSH path still works if that happens.
+- **Access controls:** make sure an `ssh` rule lets you in, for example:
 
-Edit `inventory/group_vars/all.yml` and review at least:
+  ```json
+  "ssh": [
+    {
+      "action": "accept",
+      "src": ["autogroup:member"],
+      "dst": ["autogroup:self"],
+      "users": ["autogroup:nonroot", "root"]
+    }
+  ]
+  ```
 
-- `robot_server_number`
-- `robot_rescue_key_fingerprint`
-- `target_hostname`
-- `timezone`
-- both `target_disks` entries
-- `initramfs_ssh_port`
-
-Disk serials are optional but strongly recommended. The Rescue key fingerprint
-must identify a key already registered in Hetzner Robot. Load its private key
-into the current SSH agent:
+## Getting in
 
 ```bash
-ssh-add -l
+ssh nickvd@nixner                 # Tailscale SSH (primary, from anywhere)
+tailscale ssh nickvd@nixner       # same, with host keys checked by Tailscale
+ssh nickvd@95.217.202.68          # OpenSSH break-glass (home IP only, YubiKey)
+ssh root@95.217.202.68            # same, as root
 ```
 
-### 4. Run the safe preflight
+### Public SSH allowlist
+
+Port 22 only accepts the addresses in `/etc/secrets/ssh-allowed-ips`, plus
+anything over Tailscale. The `nixner-ssh` nftables table enforces this. Its
+sets are filled from the file by `nixner-ssh-allowlist.service`, which runs
+again on every firewall reload. If the file is missing, public SSH stays closed
+and Tailscale SSH still works.
+
+When your home IP changes, update `home_ip` in Proton Pass and push it over
+Tailscale:
 
 ```bash
-nix develop -c ansible-playbook playbooks/preflight.yml
+NIXNER_TARGET=nickvd@nixner nix run .#allowlist    # asks for the sudo password
+ssh nixner sudo nft list table inet nixner-ssh     # check
 ```
 
-This reads Proton Pass and Robot metadata but does not activate Rescue, reset
-the server, inspect disks, or modify the server.
+### Tailscale troubleshooting
 
-### 5. Provision
-
-Pass the exact Robot server number as the destructive confirmation:
+`tailscale ssh` says *"No ED25519 host key is known … Host key verification
+failed"*, or `ssh-keyscan <tailscale-ip>` answers with `OpenSSH` instead of
+`Tailscale`: Tailscale SSH is off on the server. Usually that means someone
+ran a bare `tailscale up`/`tailscale login`, which resets settings that
+aren't on the command line. Turn it back on:
 
 ```bash
-nix develop -c ansible-playbook playbooks/provision.yml \
-  -e confirm_destroy_server=1234567
+ssh nickvd@nixner sudo tailscale set --ssh     # or: ssh root@95.217.202.68 tailscale set --ssh
 ```
 
-To use an already-running Rescue environment without activating or resetting
-the server:
+Restarting tailscaled (or rebooting) also re-applies it. To log in by hand,
+for example after removing the node, always pass `--ssh`:
 
 ```bash
-nix develop -c ansible-playbook playbooks/provision.yml \
-  -e use_existing_rescue=true \
-  -e confirm_destroy_server=1234567
+ssh root@95.217.202.68 tailscale up --ssh      # prints a login URL
 ```
 
-## First Boot
+## Rex
 
-After successful validation:
+`hosts/nixner/rex.nix` runs a Rex personal server as `nickvd` (a systemd user
+service). Lingering is on, so it starts at boot and keeps running when you log
+out. It opens no port: clients tunnel to it over Tailscale SSH.
 
-1. Inspect `/mnt` and the generated `artifacts/SERVER_NUMBER.md` runbook.
-2. Install the generated TinySSH and OpenSSH host keys from its copyable
-   `known_hosts` block.
-3. Follow its instructions to reboot the verified Rescue environment, unlock
-   the encrypted root devices, connect to Arch, and validate the system.
+- **Rex for Mac:** *Add Remote Host…* → `ssh://nickvd@nixner`
+- **CLI:** `rex -S ssh://nickvd@nixner ls`
 
-The reboot playbook refuses to continue if Robot still has Rescue armed for the
-next boot or if the current SSH endpoint does not pass the Hetzner Rescue
-runtime checks.
+Rex tunnels with SSH forwarding to the server's Unix socket, so your SSH
+config must not disable forwarding for `nixner`, and the tailnet `ssh` rule
+must allow `nickvd` (the rule below does).
 
-## Workflow
+```bash
+ssh nixner systemctl --user status rex         # state
+ssh nixner journalctl --user -u rex -f         # logs
+ssh nixner systemctl --user restart rex        # restart (ends every session)
+```
 
-The playbooks use three lifecycle roles:
+Updates: `nix flake update rex`, then push. The hourly upgrade installs the new
+binary but **doesn't restart a running server**, so your sessions survive. The
+new version takes over after the next reboot or a manual restart.
 
-| Role | Responsibility |
-| --- | --- |
-| `provision_preflight` | Validate configuration, secrets, SSH identity, and Robot capabilities |
-| `rescue_access` | Activate and authenticate Rescue, then add it to in-memory inventory |
-| `arch_install` | Validate disks, install Arch, configure the target, validate it, and clean up on failure |
+## After a reboot
 
-Rescue host keys are trusted on first use. The authenticated Rescue marker
-protects subsequent connections in the same run, but first contact cannot
-prevent an active man-in-the-middle attack.
+Every boot stops in the initrd and waits for the LUKS passphrase:
+
+```bash
+ssh root@nixner sudo reboot       # or: ssh root@95.217.202.68 reboot
+nix run .#unlock
+```
+
+`unlock` waits for port 2222, copies the passphrase from Proton Pass to the
+clipboard, connects, and clears the clipboard afterwards. To unlock by hand:
+`ssh -p 2222 root@95.217.202.68` and paste the `luks` field.
+
+The server never reboots on its own. New kernels take effect on the next
+reboot you do yourself.
+
+## Updating
+
+### Automatic (hourly)
+
+`system.autoUpgrade` runs every hour (plus up to 10 minutes of random delay).
+It runs `nixos-rebuild switch --refresh --flake github:vandycknick/hetzner#nixner`,
+so whatever is on `main` gets applied, using exactly the versions pinned in
+`flake.lock`.
+
+```bash
+git push                                            # applied within the hour
+ssh nixner sudo systemctl start nixos-upgrade       # pull from GitHub now
+ssh nixner journalctl -u nixos-upgrade -n 50        # see what the last run did
+ssh nixner systemctl list-timers nixos-upgrade      # when it runs next
+```
+
+### Right now, from your checkout
+
+```bash
+nix run .#deploy                  # switch (default)
+nix run .#deploy -- boot          # activate on next boot only
+nix run .#deploy -- test          # activate without adding a boot entry
+```
+
+`deploy` copies the local flake (tracked files, committed or not) to the
+server and builds it there, so nothing is built on your Mac. The default
+target is `root@95.217.202.68`, which only works from the home IP. From
+elsewhere, use Tailscale:
+
+```bash
+NIXNER_TARGET=nickvd@nixner nix run .#deploy   # asks for the sudo password
+```
+
+Push afterwards. Otherwise the next hourly pull puts the server back to
+what's on GitHub.
+
+### Package and kernel updates
+
+```bash
+nix flake update                  # bump nixpkgs (and the 7.x kernel), disko, rex
+nix flake update rex              # or just one input
+git commit -am "flake: update" && git push
+# after the server switched: reboot + unlock to run the new kernel
+```
+
+### Next NixOS release
+
+In `flake.nix`, change `nixos-26.11` to `nixos-27.05` (after May 2027), run
+`nix flake update`, read the release notes, then push. Don't change
+`stateVersion` in `facts.nix`.
+
+### Rollback
+
+```bash
+ssh nixner sudo nixos-rebuild switch --rollback
+```
+
+If the system no longer boots or no network comes up, every previous
+generation is still in the GRUB menu. Pick one through the Robot KVM console.
+Remember that the hourly pull applies `main` again, so revert the commit too.
 
 ## Checks
 
 ```bash
-nix flake check "path:$PWD"
+nix flake check                   # evaluates the system, shellchecks the scripts
+nix eval .#nixosConfigurations.nixner.config.system.build.toplevel.drvPath
 ```
 
-Static checks cannot validate physical disk identity, Robot reset behavior,
-BIOS boot, or the first remote-unlock boot.
+## Reinstalling
+
+`rescue` followed by `install` wipes everything and starts fresh. New host keys
+are generated and replace the old `known_hosts` entries.
+
+Before you run `install`:
+
+- Put a fresh one-time, untagged auth key in the Server item's `tailscale`
+  field.
+- Remove the old `nixner` machine in the Tailscale admin console. Otherwise the
+  new one gets called `nixner-1`.
+- After first boot, disable key expiry for the new node.

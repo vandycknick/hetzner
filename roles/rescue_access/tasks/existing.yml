@@ -1,8 +1,0 @@
----
-- name: Authenticate existing Rescue without activating it
-  ansible.builtin.import_tasks: authenticate.yml
-  vars:
-    rescue_wait_for_shutdown: false
-    rescue_ssh_start_timeout: 15
-    rescue_verification_failure_suffix: >-
-      The host was not added to Rescue inventory and no reboot was scheduled.
