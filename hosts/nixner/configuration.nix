@@ -14,6 +14,7 @@
     ./ssh.nix
     ./tailscale.nix
     ./rex.nix
+    ./opencode.nix
   ];
 
   nixpkgs.hostPlatform = "x86_64-linux";
