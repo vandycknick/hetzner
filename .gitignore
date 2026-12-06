@@ -1,5 +1,11 @@
 .env
 .env.*
+.secrets/
+.proton-pass-session/
+*.key
+*.pem
+id_*
+!id_*.pub
 .direnv/
 result
 result-*
