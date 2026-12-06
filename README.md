@@ -168,6 +168,33 @@ for example after removing the node, always pass `--ssh`:
 ssh root@95.217.202.68 tailscale up --ssh      # prints a login URL
 ```
 
+## Dotfiles and shell
+
+`nickvd`'s login shell is fish (`hosts/nixner/ssh.nix`). It's the system's
+fish, so logins still work before the dotfiles are installed. `root` keeps
+bash.
+
+The dotfiles ([vandycknick/dotfiles](https://github.com/vandycknick/dotfiles),
+standalone Home Manager) aren't part of this repo. Target `nickvd@nixner`
+uses the agent identity, like Coder workspaces. Install them once on the
+server:
+
+```bash
+ssh nixner
+git clone https://github.com/vandycknick/dotfiles.git ~/.dotfiles
+~/.dotfiles/install.sh
+```
+
+Then import the agent key once, from your Mac:
+
+```bash
+scp ~/.ssh/agent_ed25519 nixner:.ssh/agent_ed25519
+ssh -t nixner 'chmod 600 ~/.ssh/agent_ed25519 && ssh-add ~/.ssh/agent_ed25519'
+```
+
+Update later with `git -C ~/.dotfiles pull --ff-only && dot switch`, or
+`dot update`.
+
 ## Rex
 
 `hosts/nixner/rex.nix` runs a Rex personal server as `nickvd` (a systemd user

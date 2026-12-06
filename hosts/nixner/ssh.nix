@@ -35,12 +35,21 @@ in
   users.users.${facts.adminUser} = {
     isNormalUser = true;
     extraGroups = [ "wheel" ];
+    # The system's fish, not the Home Manager one in ~/.nix-profile: that only
+    # exists after the dotfiles are installed, and a missing login shell would
+    # lock nickvd out (including the break-glass SSH path). Both read the same
+    # ~/.config/fish from the dotfiles. root keeps bash for recovery.
+    shell = pkgs.fish;
     # SHA-512 crypt hash of the Proton Pass password, written by `nix run .#install`.
     hashedPasswordFile = "/etc/secrets/${facts.adminUser}.passwd";
     openssh.authorizedKeys.keys = [ facts.sshPublicKey ];
   };
 
   users.users.root.openssh.authorizedKeys.keys = [ facts.sshPublicKey ];
+
+  programs.fish.enable = true;
+  # programs.fish turns on man-page cache generation, which slows every rebuild.
+  documentation.man.cache.enable = false;
 
   security.sudo.wheelNeedsPassword = true;
 
